@@ -4,7 +4,7 @@ import { textOf } from "./content";
 import { sanitize } from "./sanitize";
 import { fabricOperationsOf, fabricResultText } from "./fabric-trace";
 
-const normalizeOne = (msg: Message, msgIndex: number): NormalizedBlock[] => {
+const normalizeOne = (msg: Message, msgIndex: number | undefined): NormalizedBlock[] => {
   if (msg.role === "user") {
     const blocks: NormalizedBlock[] = [];
     const text = sanitize(textOf(msg.content));
@@ -86,7 +86,11 @@ const normalizeOne = (msg: Message, msgIndex: number): NormalizedBlock[] => {
   return [];
 };
 
-export const normalize = (messages: Message[]): NormalizedBlock[] =>
-  messages.flatMap((msg, i) => normalizeOne(msg, i));
+/** `sourceIndices[i]` is the session-wide index of `messages[i]`, the numbering vcc_recall expands. */
+export const normalize = (
+  messages: Message[],
+  sourceIndices?: (number | undefined)[],
+): NormalizedBlock[] =>
+  messages.flatMap((msg, i) => normalizeOne(msg, sourceIndices ? sourceIndices[i] : i));
 
 

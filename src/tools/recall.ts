@@ -18,7 +18,8 @@ export const invalidExpandIndices = (requested: number[], available: Set<number>
 
 /**
  * Read the session file, find compaction entries, and resolve the
- * message range for a given compaction index (0-based).
+ * message range for a given compaction number (1-based, as in the
+ * "3rd compaction" notification).
  *
  * The stored messageRange uses entry IDs ([firstId, lastId]).
  * This function resolves those IDs to global message indices
@@ -26,7 +27,7 @@ export const invalidExpandIndices = (requested: number[], available: Set<number>
  *
  * Returns [startIndex, endIndex] or undefined if not found.
  */
-const resolveCompactionMessageRange = (
+export const resolveCompactionMessageRange = (
   sessionFile: string,
   scopeStr: string,
 ): [number, number] | undefined => {
@@ -56,7 +57,7 @@ const resolveCompactionMessageRange = (
 
   const target = isLatest
     ? compactions[compactions.length - 1]
-    : compactions[targetIndex];
+    : compactions[targetIndex - 1];
 
   const msgRange = target?.details?.messageRange as [string, string] | undefined;
   if (!msgRange) return undefined;
@@ -102,7 +103,7 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
         Type.Number({ description: "Page number (1-based) for paginated search results. Default: 1." }),
       ),
       scope: Type.Optional(
-        Type.String({ description: "Search scope. Options: 'lineage' (default), 'all' (entire session), 'compaction:N' (within compaction #N), 'compaction:latest' (most recent compaction segment)." }),
+        Type.String({ description: "Search scope. Options: 'lineage' (default), 'all' (entire session), 'compaction:N' (within compaction #N, the first is 1), 'compaction:latest' (most recent compaction segment)." }),
       ),
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

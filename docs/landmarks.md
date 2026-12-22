@@ -47,7 +47,7 @@ Sections are emitted in a deterministic split: stable sections first (Session Go
 
 ### 2d. Compaction-Scoped Recall
 
-The `messageRange` field in compaction details stores entry IDs `[firstSummarizedId, lastKeptEntryId]`. `vcc_recall scope:compaction:N` resolves these IDs to global message indices and filters the search to only messages within that compaction's original range. This lets the LLM say "search only what was summarized in compaction #2" rather than the entire session.
+The `messageRange` field in compaction details stores entry IDs `[firstSummarizedId, lastSummarizedId]`. `vcc_recall scope:compaction:N` resolves these IDs to global message indices and filters the search to only messages within that compaction's original range. This lets the LLM say "search only what was summarized in compaction #2" rather than the entire session.
 
 **What's novel:** No upstream equivalent — there's no compaction metadata at all in upstream (details are empty `{}`).
 

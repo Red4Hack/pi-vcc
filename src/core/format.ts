@@ -20,7 +20,8 @@ const wrapLine = (line: string, maxChars: number): string[] => {
 
   while (prefix.length + remaining.length > maxChars) {
     const available = Math.max(20, maxChars - prefix.length);
-    let splitAt = remaining.lastIndexOf(" ", available);
+    // available - 1: only a mid-token split fills the line, so unwrapLines can tell the two apart.
+    let splitAt = remaining.lastIndexOf(" ", available - 1);
     if (splitAt < Math.floor(available * 0.5)) splitAt = available;
 
     wrapped.push(prefix + remaining.slice(0, splitAt).trimEnd());
@@ -35,15 +36,45 @@ const wrapLine = (line: string, maxChars: number): string[] => {
 export const wrapLongLines = (text: string, maxChars = TUI_SAFE_LINE_CHARS): string =>
   text.split("\n").flatMap((line) => wrapLine(line, maxChars)).join("\n");
 
+/** Undo wrapLongLines for bullet lists, so a merge sees whole items. */
+export const unwrapLines = (text: string): string => {
+  const out: string[] = [];
+  let prevRaw = "";
+  for (const line of text.split("\n")) {
+    if (/^ {2}\S/.test(line) && out.length > 0) {
+      out[out.length - 1] += (prevRaw.length === TUI_SAFE_LINE_CHARS ? "" : " ") + line.trimStart();
+    } else {
+      out.push(line);
+    }
+    prevRaw = line;
+  }
+  return out.join("\n");
+};
+
+/** Range of message refs in the omitted lines, including ranges from earlier omissions. */
+const omittedRefs = (lines: string[]): string => {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const line of lines) {
+    const refs = line.match(/\((#\d+(?:, #\d+)*)\)(?: x\d+)?$/)?.[1]
+      ?? line.match(/^\.\.\.\(\d+ earlier lines omitted, messages (#\d+-#\d+)/)?.[1];
+    for (const ref of refs?.match(/\d+/g) ?? []) {
+      min = Math.min(min, Number(ref));
+      max = Math.max(max, Number(ref));
+    }
+  }
+  return max < 0 ? "" : `, messages #${min}-#${max}: search them with vcc_recall`;
+};
+
 export const capBrief = (text: string): string => {
   const lines = text.split("\n");
   if (lines.length <= BRIEF_MAX_LINES) return text;
-  const omitted = lines.length - BRIEF_MAX_LINES;
   const kept = lines.slice(-BRIEF_MAX_LINES);
   // Find first section header to avoid cutting mid-section
   const firstHeader = kept.findIndex((l) => /^\[.+\]/.test(l));
   const clean = firstHeader > 0 ? kept.slice(firstHeader) : kept;
-  const crumbLine = `...(${omitted} earlier lines omitted)`;
+  const dropped = lines.slice(0, lines.length - clean.length);
+  const crumbLine = `...(${dropped.length} earlier lines omitted${omittedRefs(dropped)})`;
   return `${crumbLine}\n\n${clean.join("\n")}`;
 };
 

@@ -448,7 +448,7 @@ This format preserves the conversational structure around matches, so the agent 
 
 ### Search
 
-Queries support **regex** and **multi-word OR logic** ranked by relevance:
+Queries support **regex** and **multi-word OR logic** ranked by relevance. A regex-looking query with no match (e.g. a sentence ending in `?`) is retried as words. Accents are ignored, and earlier recall calls rank last:
 
 ```
 vcc_recall({ query: "auth token" })                                    // active-lineage OR search, ranked
@@ -460,7 +460,7 @@ vcc_recall({ query: "race condition", scope: "compaction:2" })         // search
 vcc_recall({ query: "design rationale", scope: "compaction:latest" })  // search most recent compaction segment
 ```
 
-Compaction-scoped search targets only the original messages that were summarized by that compaction cycle. This lets you drill into specific conversation segments without sifting through unrelated chat.
+Compactions are numbered from 1, as in the post-compaction notification. Compaction-scoped search targets only the original messages that were summarized by that compaction cycle. This lets you drill into specific conversation segments without sifting through unrelated chat.
 
 Manual slash command:
 

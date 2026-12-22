@@ -3,11 +3,13 @@ import type { FileOps } from "../types";
 import { normalize } from "./normalize";
 import { filterNoise } from "./filter-noise";
 import { buildSections } from "./build-sections";
-import { formatSummary, capBrief, wrapLongLines } from "./format";
+import { formatSummary, capBrief, unwrapLines, wrapLongLines } from "./format";
 import { refineBreadcrumbKey } from "./causal-keys";
 
 export interface CompileInput {
   messages: Message[];
+  /** Session-wide index of each message, so (#N) refs match vcc_recall. Defaults to array position. */
+  sourceIndices?: (number | undefined)[];
   previousSummary?: string;
   fileOps?: FileOps;
 }
@@ -31,7 +33,10 @@ const HANDFOFF_PREAMBLE =
   "Read it to pick up context — this is work already in progress. " +
   "Do not recap what was done, do not ask what to do next. " +
   "Continue directly where you left off. " +
-  "Use `vcc_recall` to search for prior work, decisions, and context from before this summary.";
+  "Use `vcc_recall` to search for prior work, decisions, and context from before this summary. " +
+  // No square brackets here: stripRecallNote treats the first one as the start of the sections.
+  "A ref like (#12) is a message index: pass it in `expand` to read the full message. " +
+  "If `vcc_recall` is not in your tool list, call it from codemode: `await tools.vcc_recall({ query: \"...\" })`.";
 
 /** Extract a named section from summary text */
 const sectionOf = (text: string, header: string): string => {
@@ -127,11 +132,20 @@ const extractBreadcrumb = (line: string): string => {
   return first ?? "";
 };
 
+// Oldest breadcrumbs fall off first; the raw history stays searchable.
+const MAX_BREADCRUMB_TERMS = 40;
+const MAX_RECALL_PATHS = 40;
+
+const isUsefulBreadcrumb = (term: string): boolean =>
+  /\p{L}{3}|[0-9a-f]{7}/u.test(term) && !/^(?:\[Scope change\]|codemode\b.*|continu[ea]r?)$/i.test(term);
+
 /** Merge a header section */
 const mergeHeaderSection = (header: string, prev: string, fresh: string): string => {
   // Outstanding Context, Type Catalog are volatile -- always use fresh only
   if (header === "Outstanding Context" || header === "Type Catalog") return fresh;
   if (!prev && !fresh) return "";
+  prev = unwrapLines(prev);
+  fresh = unwrapLines(fresh);
   // Files And Changes: always run through merge (even when only prev
   // has content) so the cap +recall breadcrumbs are applied.
   if (header === "Files And Changes") {
@@ -147,26 +161,18 @@ const mergeHeaderSection = (header: string, prev: string, fresh: string): string
   const freshLines = fresh.split("\n").filter(isClean);
   const prevBreadcrumbs = prev.split("\n").filter(isRecallBreadcrumb);
   const freshBreadcrumbs = fresh.split("\n").filter(isRecallBreadcrumb);
-  const allBreadcrumbs = [...new Set([...prevBreadcrumbs, ...freshBreadcrumbs])];
+  const oldCrumbs = [...prevBreadcrumbs, ...freshBreadcrumbs]
+    .flatMap((l) => l.slice("- ...recall:".length).split(",").map((t) => t.trim()));
   const contentLines = [...new Set([...prevLines.filter(l => !isRecallBreadcrumb(l)), ...freshLines.filter(l => !isRecallBreadcrumb(l))])];
   const CAP = header === "Session Goal" ? 8 : header === "Commits" ? 8 : header === "Earlier Turns" ? 15 : 15;
-  if (contentLines.length > CAP) {
-    const kept = contentLines.slice(-CAP);
-    const dropped = contentLines.slice(0, contentLines.length - CAP);
-    const crumbs = dropped.map(extractBreadcrumb).filter(Boolean);
-    const headerLine = `[${header}]`;
-    // Merge new crumbs with existing breadcrumbs (dedup by extracting terms)
-    const allCrumbs = crumbs.length > 0 ? [...allBreadcrumbs, `- ...recall: ${crumbs.join(", ")}`] : allBreadcrumbs;
-    if (allCrumbs.length > 0) {
-      return `${headerLine}\n${allCrumbs.join("\n")}\n${kept.join("\n")}`;
-    }
-    return `${headerLine}\n${kept.join("\n")}`;
-  }
-  if (contentLines.length === 0 && allBreadcrumbs.length === 0) return "";
-  const parts: string[] = [];
-  if (allBreadcrumbs.length > 0) parts.push(...allBreadcrumbs);
-  if (contentLines.length > 0) parts.push(...contentLines);
-  return `[${header}]\n${parts.join("\n")}`;
+  // The original goal stays in full; later goals roll.
+  const pinned = header === "Session Goal" ? 1 : 0;
+  const dropped = contentLines.splice(pinned, Math.max(0, contentLines.length - CAP));
+  const crumbs = [...new Set([...oldCrumbs, ...dropped.map(extractBreadcrumb)])]
+    .filter(isUsefulBreadcrumb)
+    .slice(-MAX_BREADCRUMB_TERMS);
+  const parts = crumbs.length > 0 ? [`- ...recall: ${crumbs.join(", ")}`, ...contentLines] : contentLines;
+  return parts.length > 0 ? `[${header}]\n${parts.join("\n")}` : "";
 };
 
 /** Merge Files And Changes by category, dedup paths across compactions */
@@ -208,7 +214,7 @@ const mergeFileLines = (prev: string, fresh: string): string => {
     const arr = [...set];
     if (arr.length <= limit) return arr.join(", ");
     const kept = arr.slice(0, limit);
-    const omitted = arr.slice(limit);
+    const omitted = arr.slice(limit).slice(-MAX_RECALL_PATHS);
     return kept.join(", ") + `, +recall: ${omitted.join(", ")}`;
   };
 
@@ -253,7 +259,7 @@ const mergePrevious = (prev: string, fresh: string): string => {
 };
 
 export const compile = (input: CompileInput): string => {
-  const blocks = filterNoise(normalize(input.messages));
+  const blocks = filterNoise(normalize(input.messages, input.sourceIndices));
   const data = buildSections({ blocks });
   const fresh = formatSummary(data);
   // Strip any legacy RECALL_NOTE baked into prev summary (pre-fix format)

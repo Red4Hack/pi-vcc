@@ -20,7 +20,8 @@ describe("breadcrumbs: mergeHeaderSection", () => {
     expect(r).toContain("auth0");
     expect(r).toContain("auth1");
     expect(r).toContain("feature 9");
-    expect(r).not.toContain("Implement feature 0: auth0 module");
+    expect(r).toContain("- Implement feature 0: auth0 module"); // the original goal is pinned
+    expect(r).not.toContain("Implement feature 1: auth1 module");
   });
 
   it("leaves no breadcrumbs when under cap", () => {

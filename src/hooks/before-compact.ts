@@ -36,44 +36,6 @@ const formatTokens = (n: number): string => {
   return String(n);
 };
 
-/**
- * Compute the entry-ID range for summarized messages.
- *
- * Uses entry IDs instead of numeric indices so that vcc_recall can correctly
- * resolve the range against the full session file (not just the active branch,
- * where numeric indices would be branch-relative and wrong).
- *
- * Returns [firstSummarizedEntryId, lastSummarizedEntryId] or undefined.
- */
-const computeMessageRange = (
-  branchEntries: any[],
-  firstKeptEntryId: string,
-): [string, string] | undefined => {
-  if (!firstKeptEntryId) return undefined;
-
-  // If compact-all sentinel, find the last message entry
-  if (firstKeptEntryId === "") {
-    let lastId: string | undefined;
-    for (const e of branchEntries) {
-      if (e.type === "message" && e.message && e.id) {
-        lastId = e.id;
-      }
-    }
-    return lastId ? [branchEntries.find((e: any) => e.type === "message" && e.message)?.id ?? "", lastId] as [string, string] : undefined;
-  }
-
-  // Find the first message entry (start of summarized range)
-  const firstMsgId = branchEntries.find(
-    (e: any) => e.type === "message" && e.message && e.id,
-  )?.id;
-  if (!firstMsgId) return undefined;
-
-  // If first kept entry IS the first message, nothing was summarized
-  if (firstMsgId === firstKeptEntryId) return undefined;
-
-  return [firstMsgId, firstKeptEntryId];
-};
-
 const dbg = (settings: PiVccSettings, data: Record<string, unknown>) => {
   if (!settings.debug) return;
   writeDebugSnapshot(data);
@@ -520,7 +482,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
             "pi-vcc: deferring compaction to pi-fabric engine (explicit /pi-vcc still uses pi-vcc)",
             "info",
           );
-        } catch {}
+        } catch { /* best effort: the UI may be gone */ }
       }
       return;
     }
@@ -605,7 +567,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
 
       try {
         ctx?.ui?.notify?.(REASON_MESSAGES[ownCut.reason], "warning");
-      } catch {}
+      } catch { /* best effort: the UI may be gone */ }
       return { cancel: true };
     }
 
@@ -637,14 +599,25 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
 
     const config = settings;
 
-    // Compute entry-ID range for compaction-scoped recall
-    const messageRange = computeMessageRange(
-      branchEntries as any[],
-      firstKeptEntryId,
+    // buildOwnCut returns the branch's own message objects, so they map back to entry IDs.
+    const idByMessage = new Map((branchEntries as any[]).map((e: any) => [e.message, e.id as string]));
+    const messageIds = messages.map((m: any) => idByMessage.get(m));
+
+    // Entry-ID range for compaction-scoped recall: only what this compaction summarized.
+    const firstId = messageIds[0];
+    const lastId = messageIds[messageIds.length - 1];
+    const messageRange: [string, string] | undefined = firstId && lastId ? [firstId, lastId] : undefined;
+
+    // Number messages as loadAllMessages does: position among all message entries in the session.
+    const globalIndex = new Map(
+      (ctx.sessionManager.getEntries() as any[])
+        .filter((e: any) => e.type === "message" && e.message)
+        .map((e: any, i: number) => [e.id as string, i]),
     );
 
     const compileInput: CompileInput = {
       messages,
+      sourceIndices: messageIds.map((id) => (id ? globalIndex.get(id) : undefined)),
       previousSummary: preparation.previousSummary,
       fileOps: {
         readFiles: [...preparation.fileOps.read],
@@ -758,7 +731,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
               `pi-vcc: ${stats.summarized} source entries processed; tail kept ${stats.kept} (~${formatTokens(stats.keptTokensEst)} tok).${compactionLabel}`,
               "info",
             );
-          } catch {}
+          } catch { /* best effort: the UI may be gone */ }
         }, 500);
       }
     }

@@ -5,10 +5,16 @@ import { collapseSkillLines } from "../core/skill-collapse";
 const SCOPE_CHANGE_RE =
   /\b(instead|actually|change of plan|forget that|new task|switch to|now I want|pivot|let'?s do|stop .* and)\b/i;
 
+// Portuguese equivalents, matched on accent-free text.
+const SCOPE_CHANGE_PT_RE =
+  /\b(agora (?:quero|vamos|preciso)|mudanca de planos?|em vez disso|esquece(?: isso)?|na verdade|nova tarefa)\b/i;
+const TASK_PT_RE =
+  /\b(?:(?:arrum|consert|implement|adicion|cri|refator|investig|atualiz|delet|apag|migr|test|configur|analis|melhor|otimiz|instal|troc|mud|separ)(?:a|e|ar|ando|amos)|corrig(?:e|ir)|corrija|verifi(?:ca|que|car)|remov(?:a|e|er)|escrev(?:a|e|er)|preciso|quero|consegue)\b/i;
+
 const TASK_RE =
   /\b(fix|implement|add|create|build|refactor|debug|investigate|update|remove|delete|migrate|deploy|test|write|set up)\b/i;
 
-const NOISE_SHORT_RE = /^(ok|yes|no|sure|yeah|yep|go|hi|hey|thx|thanks|ok\b.*|y|n|k)\s*[.!?]*$/i;
+const NOISE_SHORT_RE = /^(ok|yes|no|sure|yeah|yep|go|hi|hey|thx|thanks|ok\b.*|y|n|k|sim|nao|não|beleza|blz|valeu|vlw|obrigado|continu[ae]|(?:sim,? )?(?:pode|fa[cç]a|faz)(?: fazer)?(?: isso)?)\s*[.!?]*$/i;
 
 // Reject lines that are clearly not user goals (pasted output, code, paths, tool dumps)
 // or meta-prompt boilerplate (command templates like `/issues` that start with "For each issue:"
@@ -63,9 +69,10 @@ export const extractGoals = (blocks: NormalizedBlock[]): string[] => {
     }
 
     const leading = b.text.slice(0, LEADING_CHARS);
-    if (SCOPE_CHANGE_RE.test(leading)) {
+    const folded = leading.normalize("NFD").replace(/\p{M}/gu, "");
+    if (SCOPE_CHANGE_RE.test(leading) || SCOPE_CHANGE_PT_RE.test(folded)) {
       latestScopeChange = lines.slice(0, 3).map((l) => clip(l, MAX_GOAL_CHARS));
-    } else if (TASK_RE.test(leading) && lines[0].length > 15) {
+    } else if ((TASK_RE.test(leading) || TASK_PT_RE.test(folded)) && lines[0].length > 15) {
       latestScopeChange = lines.slice(0, 2).map((l) => clip(l, MAX_GOAL_CHARS));
     }
   }

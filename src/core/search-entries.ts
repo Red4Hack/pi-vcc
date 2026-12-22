@@ -10,6 +10,31 @@ export interface SearchHit extends RenderedEntry {
   matchCount?: number;
 }
 
+/** Drop accents so "opcao" and "opção" match each other. */
+const fold = (s: string): string =>
+  /[^\x00-\x7f]/.test(s) ? s.normalize("NFD").replace(/\p{M}/gu, "") : s;
+
+const RECALL_CALL_RE = /\btools\.vcc_recall\s*\(/;
+
+/** Flag earlier recall calls (direct or through codemode) and their results.
+ *  They echo the query, so they would outrank the original messages. */
+const flagRecallMessages = (messages: Message[]): boolean[] => {
+  const callIds = new Set<string>();
+  return messages.map((msg) => {
+    if (msg.role === "toolResult") return msg.toolName === "vcc_recall" || callIds.has(msg.toolCallId);
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) return false;
+    let isRecall = false;
+    for (const part of msg.content) {
+      if (part.type !== "toolCall") continue;
+      if (part.name === "vcc_recall" || RECALL_CALL_RE.test(toolCallsOf([part]))) {
+        callIds.add(part.id);
+        isRecall = true;
+      }
+    }
+    return isRecall;
+  });
+};
+
 const escapeRegex = (s: string): string =>
   s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -58,8 +83,8 @@ const SUFFIX_VARIANT_PAIRS: [RegExp, string][] = [
  * Only applies to simple word terms (no existing regex metacharacters).
  */
 const expandSpellingVariants = (term: string): string => {
-  // Don't expand terms that already look like regex
-  if (/[|*+?{}()[\]\\^$.]/.test(term)) return term;
+  // File names and the like ("auth.ts") are literals, not patterns
+  if (/[|*+?{}()[\]\\^$.]/.test(term)) return escapeRegex(term);
   // Too short to plausibly be a suffix variant
   if (term.length < 4) return term;
 
@@ -152,6 +177,12 @@ const STOPWORDS = new Set([
   "other", "some", "such", "no", "nor", "not", "only", "own", "same",
   "so", "than", "too", "very", "just", "about", "it", "its", "that",
   "this", "what", "which", "who", "whom", "these", "those",
+  // Portuguese, without accents (terms are folded first)
+  "o", "os", "um", "uma", "de", "da", "dos", "das", "em", "na", "nos", "nas",
+  "que", "e", "ou", "se", "por", "para", "pra", "com", "sem", "ao", "aos",
+  "isso", "isto", "esse", "essa", "este", "esta", "ele", "ela", "eu", "voce",
+  "meu", "minha", "seu", "sua", "foi", "ser", "ter", "tem", "como", "mais",
+  "mas", "ja", "nao", "quando", "onde", "qual", "quem", "sobre", "ate",
 ]);
 
 /** Remove stopwords, keep meaningful terms. */
@@ -248,7 +279,7 @@ const lineSnippet = (text: string, regex: RegExp, contextLines = 2): string | un
   const lines = text.split("\n");
   let matchIdx = -1;
   for (let i = 0; i < lines.length; i++) {
-    if (regex.test(lines[i])) {
+    if (regex.test(fold(lines[i]))) {
       matchIdx = i;
       break;
     }
@@ -299,7 +330,8 @@ export const searchEntries = (
 ): SearchHit[] => {
   if (!query?.trim()) return entries;
 
-  const rawQuery = query.trim();
+  const rawQuery = fold(query.trim());
+  const isRecall = flagRecallMessages(messages);
 
   // If query looks like a single regex pattern (contains metacharacters),
   // treat the whole thing as one pattern — don't split into terms.
@@ -307,26 +339,33 @@ export const searchEntries = (
   if (looksLikeRegex(rawQuery)) {
     const regex = safeRegex(rawQuery);
     const hits: SearchHit[] = [];
+    const recallHits: SearchHit[] = [];
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
       const msg = messages[i];
       const text = msg ? fullText(msg) : e.summary;
       const filePart = e.files?.join(" ") ?? "";
-      const hay = `${e.role} ${text} ${filePart}`;
+      const hay = fold(`${e.role} ${text} ${filePart}`);
       if (regex.test(hay)) {
         const snip = lineSnippet(text, regex);
-        hits.push({ ...e, snippet: snip, matchCount: 1 });
+        (isRecall[i] ? recallHits : hits).push({ ...e, snippet: snip, matchCount: 1 });
         if (hits.length >= MAX_SEARCH_RESULTS) break;
       }
     }
-    return hits;
+    if (hits.length > 0) return [...hits, ...recallHits].slice(0, MAX_SEARCH_RESULTS);
+    // Nothing original matched: it was probably a sentence with punctuation
+    // ("what is X?"), so search its words instead.
   }
 
   // Natural language / multi-word query: BM25 scoring
 
   // Precompile all term regexes once — used across countMatches,
   // buildBM25Context, bm25Score, and snippet generation.
-  const rawTerms = rawQuery.split(/\s+/);
+  const rawTerms = rawQuery
+    .split(/[\s|*+?{}()[\]\\^$,;:!"'`]+/)
+    .map((t) => t.replace(/^[.]+(?=\W|$)|[.]+$/g, ""))
+    .filter(Boolean);
+  if (rawTerms.length === 0) return [];
   const terms = filterStopwords(rawTerms);
   const termCache = compileTerms(terms);
   const snipRe = snippetRegex(terms, termCache);
@@ -338,7 +377,7 @@ export const searchEntries = (
     const msg = messages[i];
     const text = msg ? fullText(msg) : e.summary;
     const filePart = e.files?.join(" ") ?? "";
-    docs.push(`${e.role} ${text} ${filePart}`);
+    docs.push(fold(`${e.role} ${text} ${filePart}`));
   }
 
   const ctx = buildBM25Context(docs, termCache);
@@ -349,7 +388,7 @@ export const searchEntries = (
   // every entry via pure OR semantics.
   const minMatchCount = terms.length >= 3 ? MIN_TERM_MATCH_FOR_MULTITERM : 1;
 
-  const scored: Array<{ hit: SearchHit; score: number }> = [];
+  const scored: Array<{ hit: SearchHit; score: number; isRecall: boolean }> = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     const hay = docs[i];
@@ -361,11 +400,12 @@ export const searchEntries = (
     scored.push({
       hit: { ...e, snippet: snip, matchCount: mc },
       score,
+      isRecall: isRecall[i] ?? false,
     });
   }
 
-  // Sort by BM25 score desc
-  scored.sort((a, b) => b.score - a.score);
+  // Original messages first, then earlier recall output; BM25 score desc within each
+  scored.sort((a, b) => Number(a.isRecall) - Number(b.isRecall) || b.score - a.score);
 
   // Apply score ratio threshold: drop entries scoring below a fraction
   // of the top result. These are low-relevance noise matches.

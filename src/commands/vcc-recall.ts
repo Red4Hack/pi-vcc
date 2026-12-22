@@ -4,6 +4,7 @@ import { searchEntries } from "../core/search-entries";
 import { formatRecallOutput } from "../core/format-recall";
 import { getActiveLineageEntryIds } from "../core/lineage";
 import { parseRecallScope } from "../core/recall-scope";
+import { resolveCompactionMessageRange } from "../tools/recall";
 
 const PAGE_SIZE = 5;
 const DEFAULT_RECENT = 25;
@@ -23,11 +24,20 @@ export const registerVccRecallCommand = (pi: ExtensionAPI) => {
       const lineageEntryIds = parsed.scope === "lineage"
         ? getActiveLineageEntryIds(ctx.sessionManager)
         : undefined;
+      const range = parsed.scope.startsWith("compaction:")
+        ? resolveCompactionMessageRange(sessionFile, parsed.scope)
+        : undefined;
+      if (parsed.scope.startsWith("compaction:") && !range) {
+        ctx.ui.notify(`No compaction found for scope: ${parsed.scope}`, "error");
+        return;
+      }
+      const entryFilter = range && ((idx: number) => idx >= range[0] && idx <= range[1]);
+      const scopePrefix = parsed.scope === "lineage" ? "" : `Scope: ${parsed.scope}\n\n`;
       if (!parsed.text) {
         // No query: show recent
-        const { rendered } = loadAllMessages(sessionFile, false, lineageEntryIds);
+        const { rendered } = loadAllMessages(sessionFile, false, lineageEntryIds, entryFilter);
         const recent = rendered.slice(-DEFAULT_RECENT);
-        const output = (parsed.scope === "all" ? "Scope: all\n\n" : "") + formatRecallOutput(recent);
+        const output = scopePrefix + formatRecallOutput(recent);
         pi.sendMessage({ customType: "vcc-recall", content: output, display: true }, { triggerTurn: true });
         return;
       }
@@ -38,25 +48,25 @@ export const registerVccRecallCommand = (pi: ExtensionAPI) => {
       const query = parsed.text.replace(/\bpage:\d+\b/i, "").trim();
 
       if (!query) {
-        const { rendered } = loadAllMessages(sessionFile, false, lineageEntryIds);
+        const { rendered } = loadAllMessages(sessionFile, false, lineageEntryIds, entryFilter);
         const recent = rendered.slice(-DEFAULT_RECENT);
-        const output = (parsed.scope === "all" ? "Scope: all\n\n" : "") + formatRecallOutput(recent);
+        const output = scopePrefix + formatRecallOutput(recent);
         pi.sendMessage({ customType: "vcc-recall", content: output, display: true }, { triggerTurn: true });
         return;
       }
 
-      const { rendered, rawMessages } = loadAllMessages(sessionFile, false, lineageEntryIds);
+      const { rendered, rawMessages } = loadAllMessages(sessionFile, false, lineageEntryIds, entryFilter);
       const allResults = searchEntries(rendered, rawMessages, query);
 
       const start = (page - 1) * PAGE_SIZE;
       const pageResults = allResults.slice(start, start + PAGE_SIZE);
       const totalPages = Math.ceil(allResults.length / PAGE_SIZE);
-      const scopeSuffix = parsed.scope === "all" ? " (scope: all)" : "";
+      const scopeSuffix = parsed.scope === "lineage" ? "" : ` (scope: ${parsed.scope})`;
       const header = totalPages > 1
         ? `Page ${page}/${totalPages} (${allResults.length} total matches${scopeSuffix})`
         : `${allResults.length} matches${scopeSuffix}`;
       const footer = page < totalPages
-        ? `\n--- /pi-vcc-recall ${query}${parsed.scope === "all" ? " scope:all" : ""} page:${page + 1} ---`
+        ? `\n--- /pi-vcc-recall ${query}${parsed.scope === "lineage" ? "" : ` scope:${parsed.scope}`} page:${page + 1} ---`
         : "";
       const output = formatRecallOutput(pageResults, query, header) + footer;
       pi.sendMessage({ customType: "vcc-recall", content: output, display: true }, { triggerTurn: true });

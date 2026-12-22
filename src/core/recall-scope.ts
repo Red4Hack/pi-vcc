@@ -2,7 +2,7 @@ type RecallScope = "lineage" | "all" | `compaction:${string}`;
 
 interface ParsedRecallScope {
   scope: RecallScope;
-  compactionIndex?: number; // 0-based compaction number to scope to
+  compactionIndex?: number; // 1-based compaction number to scope to
   text: string;
 }
 

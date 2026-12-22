@@ -61,6 +61,7 @@ function createMockPi(
   const ctx = {
     hasUI: true,
     model: model ?? undefined,
+    sessionManager: { getEntries: () => [] },
     ui: {
       notify: (msg: string, level: string) => {
         notifyCalls.push({ msg, level });
